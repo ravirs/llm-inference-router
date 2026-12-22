@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+.*_cache/
+.env
+*.db
+# Benchmark prompts belong to their own authors, and the predictor can be rebuilt from them.
+data/
+artifacts/

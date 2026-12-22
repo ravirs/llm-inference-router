@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>LLM inference router</title>
+<meta name="description" content="A service that sends each LLM request to the cheapest model likely to answer it correctly, with the evaluation that decides which routing policies earn their place.">
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Source+Serif+4:wght@600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#10191e);--ink:light-dark(#121212,#f1f4f5);--soft:light-dark(#4d5a61,#a9b8bf);--panel:light-dark(#e3ecf0,#1b2930);--rule:light-dark(#b9c8cf,#3a4b54);--red:light-dark(#e3120b,#f0503f);--slate:light-dark(#2e6f8e,#5aa5c9);--btn:light-dark(#fff,#10191e)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.in{max-width:1180px;margin:auto}
+.first{padding-top:0}.first .in::before{content:"";display:block;width:56px;height:18px;background:var(--red);margin-bottom:28px}
+h1,h2{font-family:"Source Serif 4",Georgia,serif;font-weight:600;line-height:1.08;margin:0 0 14px;text-wrap:balance}
+h1{font-size:clamp(32px,5vw,52px);max-width:20ch}h2{font-size:clamp(26px,3.4vw,36px)}h3{font-size:17px;margin:0 0 6px}
+p{max-width:68ch;margin:0 0 14px}a{color:inherit;text-decoration-color:var(--red);text-underline-offset:3px}
+.note{color:var(--soft);font-size:14px}
+.panel{background:var(--panel)}
+.demo{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(24px,4vw,56px);margin-top:28px}
+fieldset{border:0;padding:0;margin:0 0 20px}legend{font-weight:600;padding:0;margin-bottom:8px}
+.opts{display:flex;flex-wrap:wrap;gap:8px}
+.opts label{position:relative}
+.opts input{position:absolute;inset:0;opacity:0;margin:0;width:100%;height:100%;cursor:pointer}
+.opts span{display:flex;align-items:center;min-height:44px;padding:8px 14px;background:var(--btn);border:1px solid var(--rule);border-radius:4px}
+.opts input:checked+span{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.opts input:focus-visible+span{outline:3px solid var(--slate);outline-offset:2px}
+blockquote{margin:0 0 18px;font:600 21px/1.35 "Source Serif 4",Georgia,serif}
+ol{list-style:none;margin:0 0 18px;padding:0;border-top:1px solid var(--rule)}
+ol li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;padding:11px 0;border-bottom:1px solid var(--rule)}
+li.down b{text-decoration:line-through;font-weight:400;color:var(--soft)}
+li.final b{color:var(--red)}
+.num{font-variant-numeric:tabular-nums}
+.figs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.figs strong{display:block;font:600 clamp(22px,3vw,32px)/1.2 "Source Serif 4",Georgia,serif}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px clamp(24px,5vw,64px)}
+.two>div{border-top:1px solid var(--rule);padding-top:14px}
+svg{display:block;width:100%;height:440px;overflow:visible;font:13px Inter,system-ui,sans-serif}
+svg text{fill:var(--ink)}svg .t{fill:var(--soft)}
+svg g[tabindex]:focus{outline:none}svg g[tabindex]:focus circle:last-child{stroke:var(--ink);stroke-width:2.5}
+.plot{position:relative;margin-top:22px}
+#tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font-size:14px;line-height:1.4;padding:8px 12px;border-radius:4px;max-width:240px}
+table{border-collapse:collapse;width:100%;margin:18px 0}
+th,td{text-align:left;padding:10px 14px 10px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-size:14px}td{font-variant-numeric:tabular-nums}
+tr.pass td{font-weight:600}tr.pass td:last-child{color:var(--red)}
+pre{overflow-x:auto;background:var(--panel);padding:16px;border-radius:4px;font-size:14px;line-height:1.5}
+@media(max-width:820px){.demo,.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){svg{height:400px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{border:0;padding:2px 0;display:grid;grid-template-columns:9em minmax(0,1fr)}.stack td::before{content:attr(data-l);font-weight:400;color:var(--soft)}}
+</style>
+</head>
+<body>
+<main>
+<section class="band panel first"><div class="in">
+<h1>Send each request to the cheapest model that can answer it</h1>
+<p>This router sits between an app and six Claude and GPT models. It picks a model for each request, moves to another provider during an outage, and keeps to a daily budget. Apps that already use the OpenAI chat format only change their web address.</p>
+<div class="demo">
+<form id="form">
+<fieldset><legend>Request</legend><div class="opts" id="cases"></div></fieldset>
+<fieldset><legend>Situation</legend><div class="opts" id="situations"></div></fieldset>
+<p class="note">These are recorded runs of the real routing code. The models were simulated, so token counts and the costs built on them are examples; the prices are the listed ones from December 2026.</p>
+</form>
+<div aria-live="polite">
+<blockquote id="prompt"></blockquote>
+<ol id="calls"></ol>
+<p id="why"></p>
+<div class="figs" id="figs"></div>
+</div>
+</div>
+</div></section>
+
+<section class="band"><div class="in">
+<h2>Two cheap models that agree can stand in for an expensive one</h2>
+<p>On 1,007 held-out questions with short answers, the router asked two cheap models and paid for the flagship only when they disagreed. That cost 54% less than always using the flagship and scored 0.8 points lower, a gap within the margin of error.</p>
+<div class="plot"><svg id="chart" role="group" aria-label="Accuracy against cost for each policy on short-answer questions. The table below has the same figures."></svg><div id="tip" hidden></div></div>
+<p class="note">The dashed line is what you get by sending random shares of traffic to a cheap model and the flagship. A routing policy is only useful above that line. Hover over or tab to a point for its figures.</p>
+<p class="note">Source: answers recorded in the public <a href="https://github.com/ynulihao/LLMRouterBench">LLMRouterBench</a> dataset from six 2025 models. They are not the six models the router uses today, so this tests the method and does not predict live savings.</p>
+</div></section>
+
+<section class="band panel"><div class="in">
+<h2>A policy has to earn its place</h2>
+<p>The rule was fixed before the results were in. A policy goes live only if it costs at least 50% less than the flagship, the 95% interval of its accuracy gap stays above −3 points, and it beats the random mix at equal cost.</p>
+<table class="stack" id="rule"><thead><tr><th>Policy, short answers</th><th>Saving</th><th>Gap to flagship, points</th><th>Edge over random mix, points</th><th>Passes</th></tr></thead><tbody></tbody></table>
+<p>The trained model that predicts which LLM will be right did not pass, so it stays switched off. The simple agreement check did. On all 2,615 held-out prompts, which add code and fact questions, no policy met all three tests. The most accurate one saved <span id="all"></span>.</p>
+<p class="note">Ranges are 95% bootstrap intervals. Short answers are from MMLU-Pro, GPQA, LiveMathBench and AIME. The 43% figure is for a combined policy that was added after the first look at the test results, so treat it with more caution.</p>
+</div></section>
+
+<section class="band"><div class="in">
+<h2>What happens to a request</h2>
+<div class="two">
+<div><h3>Choose</h3><p>Rules sort the prompt into a task type, and a settings file maps each type to a model. Models that lack the context size, tools or price the request needs are left out first.</p></div>
+<div><h3>Check</h3><p>A caller can ask for a cascade: cheap models answer first, and a stronger one is paid for only if a JSON schema, a rule, agreement or a second model says the answer is not good enough.</p></div>
+<div><h3>Recover</h3><p>A failed call is retried once, then sent to a similar model from the other provider. After three failures in a row, that provider goes to the back of the queue for 30 seconds.</p></div>
+<div><h3>Account</h3><p>Every request is logged with its model, reason, cost and what the flagship would have cost. Past the daily budget, requests drop to the cheapest model, then stop.</p></div>
+</div>
+</div></section>
+
+<section class="band panel"><div class="in">
+<h2>Try it without an API key</h2>
+<pre><code>git clone https://github.com/ravirs/llm-inference-router
+cd llm-inference-router
+docker compose up --build</code></pre>
+<p>This starts the router with simulated models and Postgres. The <a href="https://github.com/ravirs/llm-inference-router#readme">setup guide</a> covers real keys, the settings file and how to rerun the evaluation.</p>
+<h3>What is not proven yet</h3>
+<p>The live models have not been called or scored, so the task-to-model map is a starting guess. Load was tested with simulated models only. The budget is tracked inside one process, so run one copy of the service per budget.</p>
+</div></section>
+</main>
+<script src="data.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const usd = v => '$' + (v * 1000).toFixed(2);
+
+const names = {normal: 'All working', outage: 'Claude is down', budget: 'Budget used up'};
+const options = (box, name, labels) => labels.forEach((label, i) => {
+  const l = el('label'), input = el('input');
+  Object.assign(input, {type: 'radio', name, value: i, id: name + i, checked: i === 0});
+  l.append(input, el('span', label)); box.append(l);
+});
+options($('cases'), 'case', DATA.cases.map(c => c.label));
+options($('situations'), 'situation', Object.values(names));
+
+const show = () => {
+  const c = DATA.cases[$('form').elements.case.value];
+  const run = c.runs[Object.keys(names)[$('form').elements.situation.value]];
+  $('prompt').textContent = c.prompt;
+  const last = run.attempts.findLastIndex(a => a.model === run.model && a.ok);
+  $('calls').replaceChildren(...run.attempts.map((a, i) => {
+    const li = el('li', null, a.ok ? (i === last ? 'final' : '') : 'down');
+    li.append(el('b', a.model), el('span', !a.ok ? 'unavailable' : i === last ? 'answer used' : 'answered', 'num'));
+    return li;
+  }));
+  $('why').textContent = 'Router’s reason: ' + run.reason + '.';
+  const saving = 1 - run.cost / run.baseline;
+  const figs = [[usd(run.cost), 'per 1,000 requests like this'], [usd(run.baseline), 'on Claude Opus 5.6'],
+    [Math.abs(saving) < .005 ? 'Same' : Math.abs(saving * 100).toFixed(0) + '% ' + (saving > 0 ? 'less' : 'more'), 'difference']];
+  $('figs').replaceChildren(...figs.map(([v, l]) => { const d = el('div', l, 'note'); d.prepend(el('strong', v)); d.firstChild.style.color = 'var(--ink)'; return d; }));
+};
+$('form').addEventListener('change', show); show();
+
+const P = DATA.slices['short answers'].policies;
+const points = [
+  ['always gpt-5', 'GPT-5, the flagship', 0, 'end', 6, -14], ['cascade (agreement)', 'Two cheap models must agree', 1, 'middle', 0, -16],
+  ['learned', 'Trained predictor', 1, 'start', 12, 5], ['fixed', 'Fixed task map', 1, 'start', 12, 5], ['LiteLLM complexity router', 'LiteLLM complexity router', 1, 'start', 8, 24],
+  ['always qwen3-235b-a22b-2507', 'Qwen3 235B', 0, 'start', 12, 2], ['always deepseek-v3.1-terminus', 'DeepSeek V3.1', 0, 'start', 12, 16],
+  ['always gemini-2.5-flash', 'Gemini 2.5 Flash', 0, 'start', 12, 14], ['always gpt-5-chat', 'GPT-5 Chat', 0, 'start', 12, -2], ['always claude-sonnet-4', 'Claude Sonnet 4', 0, 'start', 12, 5]];
+const NS = 'http://www.w3.org/2000/svg';
+const s = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text) e.textContent = text; return e; };
+const pt = (v, plus) => (v > 0 && plus ? '+' : v < 0 ? '−' : '') + Math.abs(v * 100).toFixed(1);
+const draw = () => {
+  const svg = $('chart'), W = svg.clientWidth, H = svg.clientHeight, L = 44, R = 12, T = 28, B = 44;
+  const x = v => L + v / 17 * (W - L - R), y = v => T + (88 - v) / 9 * (H - T - B);
+  svg.replaceChildren();
+  for (const v of [80, 82, 84, 86, 88]) svg.append(s('line', {x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: 'var(--rule)', 'stroke-width': v === 80 ? 1 : .5}), s('text', {x: 0, y: y(v) + 4, class: 't'}, v + '%'));
+  for (const v of [0, 5, 10, 15]) svg.append(s('text', {x: x(v), y: H - 24, class: 't', 'text-anchor': 'middle'}, '$' + v));
+  svg.append(s('text', {x: 0, y: 12, class: 't'}, 'Correct answers'), s('text', {x: W - R, y: H - 4, class: 't', 'text-anchor': 'end'}, 'Cost per 1,000 requests'));
+  const a = P['always deepseek-v3.1-terminus'], b = P['always gpt-5'];
+  svg.append(s('line', {x1: x(a.usd_per_1000), y1: y(a.accuracy * 100), x2: x(b.usd_per_1000), y2: y(b.accuracy * 100), stroke: 'var(--soft)', 'stroke-width': 1.5, 'stroke-dasharray': '5 5'}));
+  for (const [key, label, routed, anchor, dx, dy] of points) {
+    const p = P[key], cx = x(p.usd_per_1000), cy = y(p.accuracy * 100), g = s('g', {tabindex: 0, role: 'img', 'aria-label': `${label}: ${(p.accuracy * 100).toFixed(1)}% correct, $${p.usd_per_1000.toFixed(2)} per 1,000`});
+    const flip = W < 560 && cx > W * .55 && anchor === 'start';
+    g.append(s('circle', {cx, cy, r: 22, fill: 'transparent'}));
+    if (W >= 560 || routed || key === 'always gpt-5') g.append(s('text', {x: cx + (flip ? -dx : dx), y: cy + dy, 'text-anchor': flip ? 'end' : anchor, 'font-weight': p.passes ? 600 : 400}, label));
+    g.append(s('circle', {cx, cy, r: p.passes ? 8 : 6, fill: routed ? 'var(--red)' : 'var(--slate)', stroke: 'var(--bg)', 'stroke-width': 2}));
+    const on = () => { const t = $('tip'); t.replaceChildren(el('b', label), el('br'), `${(p.accuracy * 100).toFixed(1)}% correct`, el('br'), `$${p.usd_per_1000.toFixed(2)} per 1,000`); t.hidden = false;
+      t.style.left = Math.max(0, Math.min(cx - 60, W - t.offsetWidth)) + 'px'; t.style.top = (cy > 100 ? cy - t.offsetHeight - 14 : cy + 16) + 'px'; };
+    const off = () => $('tip').hidden = true;
+    g.addEventListener('pointerenter', on); g.addEventListener('focus', on); g.addEventListener('pointerleave', off); g.addEventListener('blur', off);
+    svg.append(g);
+  }
+  svg.append(s('circle', {cx: W - 214, cy: 8, r: 5, fill: 'var(--red)'}), s('text', {x: W - 204, y: 12}, 'Routing policy'), s('circle', {cx: W - 102, cy: 8, r: 5, fill: 'var(--slate)'}), s('text', {x: W - 92, y: 12}, 'Single model'));
+};
+const watch = new ResizeObserver(draw); watch.observe($('chart'));
+
+const heads = [...$('rule').tHead.rows[0].cells].map(c => c.textContent);
+const order = [['cascade (agreement)', 'Two cheap models must agree'], ['learned', 'Trained predictor'], ['fixed', 'Fixed task map'], ['LiteLLM complexity router', 'LiteLLM complexity router, default settings'],
+  ...points.filter(p => !p[2]).map(p => [p[0], 'Always ' + p[1].replace(', the flagship', '')])];
+$('rule').tBodies[0].append(...order.map(([key, label]) => {
+  const p = P[key], tr = el('tr', null, p.passes ? 'pass' : '');
+  const range = r => ` (${pt(r[0], 1)} to ${pt(r[1], 1)})`;
+  [label, (p.saving * 100).toFixed(0) + '%', pt(p.gap, 1) + range(p.gap_95), pt(p.edge_over_blind_mix, 1) + range(p.edge_95), p.passes ? '✓ Yes' : 'No']
+    .forEach((v, i) => { const td = el('td'); td.dataset.l = heads[i]; td.append(el('span', v)); tr.append(td); });
+  return tr;
+}));
+const all = DATA.slices.everything.policies['cascade, learned elsewhere'];
+$('all').textContent = `${(all.saving * 100).toFixed(0)}% and scored ${pt(all.gap)} points higher than the flagship`;
+}
+</script>
+</body>
+</html>

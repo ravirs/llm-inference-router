@@ -1,0 +1,25 @@
+# Starts in simulation mode, which needs no provider key and costs nothing.
+services:
+  router:
+    build: .
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://router:router@db/router
+      ROUTER_SIMULATE: ${ROUTER_SIMULATE:-1}
+      ROUTER_SIMULATE_DOWN: ${ROUTER_SIMULATE_DOWN:-}
+      ROUTER_API_KEYS: ${ROUTER_API_KEYS:-}
+      ROUTER_ALLOW_ANONYMOUS: ${ROUTER_ALLOW_ANONYMOUS:-1}   # Only this computer can connect.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    depends_on:
+      db: {condition: service_healthy}
+  db:
+    image: postgres:17-alpine
+    environment: {POSTGRES_USER: router, POSTGRES_PASSWORD: router, POSTGRES_DB: router}
+    volumes: ["spend:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "router", "-h", "127.0.0.1"]
+      interval: 2s
+      retries: 30
+volumes:
+  spend:
