@@ -55,6 +55,8 @@ class Check(BaseModel):
 class RouterOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    task: str | None = Field(default=None, min_length=1, max_length=20)
+    plan: str | None = Field(default=None, min_length=1, max_length=20)
     policy: PolicyName | None = None
     quality_bar: float | None = Field(default=None, gt=0, lt=1)
     max_cost_usd: float | None = Field(default=None, gt=0)
@@ -85,7 +87,8 @@ class ChatRequest(BaseModel):
     parallel_tool_calls: bool | None = None
     response_format: dict[str, Any] | None = None
     reasoning_effort: str | None = None
-    user: str | None = None  # Accepted for compatibility, not forwarded.
+    # Whose daily budget pays. Logged only as a hash, never forwarded.
+    user: str | None = Field(default=None, min_length=1, max_length=200)
     router: RouterOptions = RouterOptions()
 
     @model_validator(mode="after")
