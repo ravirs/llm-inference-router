@@ -11,6 +11,7 @@ services:
       ROUTER_ALLOW_ANONYMOUS: ${ROUTER_ALLOW_ANONYMOUS:-1}   # Only this computer can connect.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    volumes: ["./config:/app/config:ro"]   # Edits apply within 15 seconds.
     depends_on:
       db: {condition: service_healthy}
   db:

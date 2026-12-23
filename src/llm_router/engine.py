@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from llm_router import checks
-from llm_router.config import Catalog, Model
+from llm_router.config import UNKNOWN_TASK, Catalog, Model
 from llm_router.features import classify_task
 from llm_router.policies.predictor import CorrectnessPredictor, cheapest_above_bar
 from llm_router.providers import Provider, ProviderError
@@ -36,6 +36,7 @@ class Trace:
     request: ChatRequest
     task: str
     prompt_tokens: int
+    policy_version: str = ""
     id: str = field(default_factory=lambda: f"req_{uuid.uuid4().hex}")
     started: float = field(default_factory=time.perf_counter)
     policy: str = "fixed"
@@ -51,11 +52,16 @@ class Trace:
     check_passed: bool | None = None
     router_ms: float = 0.0
     shadow_model: str | None = None
+    plan: str | None = None
+    user_key: str | None = None
 
     def summary(self) -> dict[str, Any]:
         return {
             "request_id": self.id,
             "policy": self.policy,
+            "task": self.task,
+            "plan": self.plan,
+            "policy_version": self.policy_version,
             "model": self.model,
             "reason": self.reason,
             "cost_usd": round(self.cost, 8),
@@ -84,45 +90,92 @@ class Breaker:
             self._until[provider] = time.monotonic() + BREAKER_SECONDS
 
 
+@dataclass
+class Account:
+    """One daily allowance: everyone's together, or one user's."""
+
+    spent: float
+    reserved: float = 0.0
+
+
+@dataclass(frozen=True)
+class Hold:
+    """An amount set aside for a running request."""
+
+    amount: float
+    user_key: str | None = None
+
+
 class Budget:
     """Daily spend plus the estimated cost of requests still running.
 
     Reservations live in this process, so run one worker per budget.
     """
 
-    def __init__(self, store: Store, catalog: Catalog) -> None:
-        self._store, self._limits = store, catalog.limits
+    def __init__(self, store: Store) -> None:
+        self._store = store
         self._day = ""
-        self._spent = 0.0
-        self._reserved = 0.0
+        self._accounts: dict[str | None, Account] = {}  # None is everyone's.
         self._lock = asyncio.Lock()
 
-    async def reserve(self, amount: float, cheapest: float) -> tuple[float, bool]:
-        """Hold `amount`, or `cheapest` once the budget is used up.
+    @property
+    def total(self) -> Account:
+        return self._accounts[None]
 
-        Returns what was held and whether the request must use the cheapest model.
+    async def _account(self, user_key: str | None) -> Account:
+        if user_key not in self._accounts:
+            spent = await asyncio.to_thread(self._store.spent, self._day, user_key)
+            self._accounts[user_key] = Account(spent)
+        return self._accounts[user_key]
+
+    async def reserve(
+        self,
+        catalog: Catalog,
+        amount: float,
+        cheapest: float,
+        user_key: str | None = None,
+        plan: str | None = None,
+    ) -> tuple[Hold, str | None]:
+        """Hold `amount`, or `cheapest` once a budget is used up.
+
+        Returns the hold and, if the request must use the cheapest model, whose budget ran out.
         """
         async with self._lock:
             if self._day != today():
-                day = today()
-                self._spent = await asyncio.to_thread(self._store.spent, day)
-                self._day = day
-            used, limit = self._spent + self._reserved, self._limits.daily_budget_usd
-            if used + amount <= limit:
-                held, over = amount, False
-            elif (
-                self._limits.on_budget == "downgrade"
-                and used + cheapest <= limit * self._limits.hard_stop_multiple
-            ):
-                held, over = cheapest, True
-            else:
-                raise RequestError(429, "budget_exceeded", "the daily budget is used up")
-            self._reserved += held
-            return held, over
+                # Requests that straddle midnight keep their reservations.
+                running = {k: a.reserved for k, a in self._accounts.items() if a.reserved}
+                self._accounts, self._day = {}, today()
+                for key, reserved in running.items():
+                    (await self._account(key)).reserved = reserved
+            limits = catalog.limits
+            checks: list[tuple[str, str | None, float, str]] = [
+                ("the daily budget", None, limits.daily_budget_usd, limits.on_budget),
+            ]
+            if user_key and plan:
+                p = catalog.plans[plan]
+                name = "this user's daily budget"
+                checks.append((name, user_key, p.user_daily_budget_usd, p.on_budget))
+            over = None
+            for name, key, limit, on_budget in checks:
+                account = await self._account(key)
+                used = account.spent + account.reserved
+                if used + amount <= limit:
+                    continue
+                if on_budget == "stop" or used + cheapest > limit * limits.hard_stop_multiple:
+                    raise RequestError(429, "budget_exceeded", f"{name} is used up")
+                over = over or name
+            hold = Hold(cheapest if over else amount, user_key)
+            for key in {None, user_key}:
+                (await self._account(key)).reserved += hold.amount
+            return hold, over
 
-    def settle(self, reserved: float, actual: float) -> None:
-        self._reserved = max(self._reserved - reserved, 0.0)
-        self._spent += actual
+    def settle(self, hold: Hold, actual: float) -> None:
+        for key in {None, hold.user_key}:
+            account = self._accounts.get(key)
+            if account is None:
+                continue  # A new day began, and this account starts it from the log.
+            account.reserved = max(account.reserved - hold.amount, 0.0)
+            account.spent += actual
 
 
 class Engine:
@@ -133,7 +186,9 @@ class Engine:
         store: Store,
         available_providers: set[str] | None = None,
         predictor: CorrectnessPredictor | None = None,
+        previous: Engine | None = None,
     ) -> None:
+        """`previous` is the engine this one replaces: spend and provider health carry over."""
         self.catalog, self.provider, self.store = catalog, provider, store
         self.models = {
             name: m
@@ -145,8 +200,8 @@ class Engine:
         if predictor is None and catalog.routing.predictor:
             predictor = CorrectnessPredictor.load(Path(catalog.routing.predictor))
         self.predictor = predictor
-        self.breaker = Breaker()
-        self.budget = Budget(store, catalog)
+        self.breaker: Breaker = previous.breaker if previous else Breaker()
+        self.budget: Budget = previous.budget if previous else Budget(store)
 
     # Choosing a model
 
@@ -203,6 +258,8 @@ class Engine:
         models: dict[str, Model],
     ) -> tuple[str, str]:
         """Return the chosen model and a one-line reason."""
+        if policy == "table":
+            return self._from_table(request, models)
         cost = {n: self.estimate(m, request, prompt_tokens) for n, m in models.items()}
         if policy == "learned":
             if self.predictor is None:
@@ -220,11 +277,46 @@ class Engine:
             task_note = "no trained model is eligible; "
         else:
             task_note = ""
+        if task not in self.catalog.routing.fixed:  # The caller's own tag, meant for the table.
+            task = classify_task(request.last_user_text())
         wanted = self.catalog.routing.fixed[task]
         if wanted in models:
             return wanted, f"{task_note}{task} goes to {wanted}"
         name = self.fallbacks(wanted, models)[0]
         return name, f"{task_note}{task} goes to {wanted}, which is not eligible"
+
+    def policy_for(self, request: ChatRequest) -> str:
+        """The caller's choice, else the table if they said what the request is or who asks."""
+        if request.router.policy:
+            return request.router.policy
+        if self.catalog.routing.tasks and (request.router.task or request.router.plan):
+            return "table"
+        return self.catalog.routing.default_policy
+
+    def _row(self, request: ChatRequest) -> str:
+        task = request.router.task
+        return task if task and task in self.catalog.routing.tasks else UNKNOWN_TASK
+
+    def _from_table(self, request: ChatRequest, models: dict[str, Model]) -> tuple[str, str]:
+        row, plan = self._row(request), self.plan_of(request)
+        assert plan is not None
+        route = self.catalog.routing.tasks[row]
+        wanted = route.plans[plan]
+        reason = f"{row} on the {plan} plan goes to {wanted}"
+        if row == UNKNOWN_TASK and request.router.task not in (None, UNKNOWN_TASK):
+            reason = f"no policy for task {request.router.task}, so {reason}"
+        if wanted in models:
+            return wanted, reason
+        if route.backup in models:
+            return route.backup, f"{reason}, which is not eligible, so its backup"
+        return self.fallbacks(wanted, models)[0], f"{reason}, which is not eligible"
+
+    def plan_of(self, request: ChatRequest) -> str | None:
+        plan = request.router.plan or self.catalog.default_plan
+        if request.router.plan and request.router.plan not in self.catalog.plans:
+            known = ", ".join(self.catalog.plans) or "none are set up"
+            raise RequestError(400, "unknown_plan", f"unknown plan {plan} (plans: {known})")
+        return plan
 
     def fallbacks(self, chosen: str, models: dict[str, Model]) -> list[str]:
         """Other models, best substitute first: healthy, another provider, close in strength."""
@@ -266,16 +358,21 @@ class Engine:
 
     # Running a request
 
-    def _start(self, request: ChatRequest) -> Trace:
+    def _start(self, request: ChatRequest, caller: str = "") -> Trace:
         size = sum(len(json.dumps(m, ensure_ascii=False)) for m in request.messages)
         size += len(json.dumps(request.tools)) if request.tools else 0
         # A rough count, on the high side for English, so limits are not overshot.
-        trace = Trace(request, classify_task(request.last_user_text()), math.ceil(size / 3.5))
+        tokens = math.ceil(size / 3.5)
+        task = request.router.task or classify_task(request.last_user_text())
+        trace = Trace(request, task, tokens, self.catalog.version, plan=self.plan_of(request))
+        if request.user:
+            who = json.dumps([caller, "user", request.user])
+            trace.user_key = hashlib.sha256(who.encode()).hexdigest()
         return trace
 
     async def _plan(
         self, trace: Trace, caller: str
-    ) -> tuple[list[str], dict[str, Model], float, str | None]:
+    ) -> tuple[list[str], dict[str, Model], Hold, str | None]:
         """Pick a model and its fallbacks, and hold the expected cost against the budget."""
         request = trace.request
         named = request.model != "auto"
@@ -298,8 +395,12 @@ class Engine:
                 raise RequestError(400, "no_eligible_model", f"{request.model} cannot serve this")
             chosen, trace.policy, trace.reason = request.model, "named", "the caller named it"
         else:
-            trace.policy = request.router.policy or self.catalog.routing.default_policy
+            trace.policy = self.policy_for(request)
             key = self.conversation_key(request, caller)
+            if trace.policy == "table":
+                # A new task, plan or policy version is a reason to choose a model again.
+                parts = [key, self._row(request), trace.plan, self.catalog.version]
+                key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
             pinned = None
             if self.continues(request):
                 ttl = self.catalog.limits.conversation_ttl_hours * 3600
@@ -314,15 +415,21 @@ class Engine:
 
         price = {n: self.estimate(m, request, trace.prompt_tokens) for n, m in models.items()}
         cheapest = chosen if named else min(price, key=lambda n: (price[n], n != chosen))
-        hold, over = await self.budget.reserve(price[chosen], price[cheapest])
+        hold, over = await self.budget.reserve(
+            self.catalog, price[chosen], price[cheapest], trace.user_key, trace.plan
+        )
         if over and cheapest != chosen:
-            chosen, trace.reason = cheapest, "over the daily budget, so the cheapest model"
+            chosen, trace.reason = cheapest, f"over {over}, so the cheapest model"
             key = None  # Do not keep the conversation on it tomorrow.
         trace.planned = chosen
 
         fallback = request.router.allow_fallback
         if fallback if fallback is not None else not named:
-            order = [chosen, *self.fallbacks(chosen, models)]
+            others = self.fallbacks(chosen, models)
+            if trace.policy == "table":
+                backup = self.catalog.routing.tasks[self._row(request)].backup
+                others.sort(key=lambda n: n != backup)
+            order = [chosen, *others]
             if self.breaker.is_open(models[chosen].provider):
                 order.sort(key=lambda n: self.breaker.is_open(models[n].provider))
         else:
@@ -420,7 +527,7 @@ class Engine:
         raise AssertionError("unreachable")
 
     async def complete(self, request: ChatRequest, caller: str = "") -> dict[str, Any]:
-        trace = self._start(request)
+        trace = self._start(request, caller)
         if request.router.policy == "cascade" or request.router.check:
             return await self._cascade(trace)
         order, models, hold, key = await self._plan(trace, caller)
@@ -458,7 +565,7 @@ class Engine:
         except Exception:  # The answer is already paid for, so still deliver it.
             log.exception("could not pin the conversation")
 
-    async def _finish(self, trace: Trace, hold: float, counted: float = 0.0) -> None:
+    async def _finish(self, trace: Trace, hold: Hold, counted: float = 0.0) -> None:
         self.budget.settle(hold, trace.cost - counted)
         row = {
             "id": trace.id,
@@ -482,6 +589,8 @@ class Engine:
             "shadow_model": trace.shadow_model,
             "attempts": trace.attempts,
             "catalog_version": self.catalog.version,
+            "plan": trace.plan,
+            "user_key": trace.user_key,
             "prompt": json.dumps(trace.request.messages)
             if self.catalog.logging.store_prompts
             else None,
@@ -500,7 +609,7 @@ class Engine:
         """Returns once the first piece has arrived, so failures before it can still fail over."""
         if request.router.check:
             raise RequestError(400, "invalid_request", "a checked answer cannot stream")
-        trace = self._start(request)
+        trace = self._start(request, caller)
         order, models, hold, key = await self._plan(trace, caller)
         trace.router_ms = (time.perf_counter() - trace.started) * 1000
         timeout = self.catalog.limits.timeout_seconds
@@ -528,7 +637,7 @@ class Engine:
                 await self._pin(key, name)
                 # Count the estimate as spent now. If the caller vanishes before reading a
                 # word, the relay below never runs and could not release a reservation.
-                self.budget.settle(hold, hold)
+                self.budget.settle(hold, hold.amount)
                 handed_over = True
                 return trace, self._relay(trace, name, first, source, hold, began)
             raise RequestError(502, "providers_unavailable", "every eligible model failed")
@@ -542,7 +651,7 @@ class Engine:
         name: str,
         first: dict[str, Any],
         source: AsyncIterator[dict[str, Any]],
-        hold: float,
+        hold: Hold,
         began: float,
     ) -> AsyncIterator[dict[str, Any]]:
         usage: dict[str, Any] | None = None
@@ -575,7 +684,7 @@ class Engine:
                     "ms": round((time.perf_counter() - began) * 1000, 1),
                 }
             )
-            await self._finish(trace, 0.0, counted=hold)
+            await self._finish(trace, Hold(0.0, hold.user_key), counted=hold.amount)
         yield {
             "id": trace.id,
             "object": "chat.completion.chunk",
@@ -616,13 +725,15 @@ class Engine:
                 models, key=lambda n: self.estimate(models[n], request, trace.prompt_tokens)
             )
         steps = [self.estimate(models[n], request, trace.prompt_tokens) for n in ladder]
-        hold, over = await self.budget.reserve(sum(steps), steps[0])
+        hold, over = await self.budget.reserve(
+            self.catalog, sum(steps), steps[0], trace.user_key, trace.plan
+        )
         if over:
             ladder = ladder[:1]
         trace.router_ms = (time.perf_counter() - trace.started) * 1000
         try:
             if kind == "agreement":
-                answer = await self._agreement(trace, ladder, models, over)
+                answer = await self._agreement(trace, ladder, models, over is not None)
             else:
                 answer = None
                 for step, name in enumerate(ladder):

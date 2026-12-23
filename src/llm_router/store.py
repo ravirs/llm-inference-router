@@ -33,6 +33,8 @@ requests = sa.Table(
     sa.Column("shadow_model", sa.String(100)),
     sa.Column("attempts", sa.JSON, nullable=False),
     sa.Column("catalog_version", sa.String(40), nullable=False),
+    sa.Column("plan", sa.String(20)),
+    sa.Column("user_key", sa.String(64), index=True),
     sa.Column("prompt", sa.Text),  # Null unless logging.store_prompts is on.
 )
 
@@ -42,6 +44,16 @@ pins = sa.Table(
     sa.Column("key", sa.String(64), primary_key=True),
     sa.Column("model", sa.String(100), nullable=False),
     sa.Column("updated", sa.Float, nullable=False),
+)
+
+
+catalogs = sa.Table(
+    "catalog_versions",
+    metadata,
+    sa.Column("version", sa.String(40), primary_key=True),
+    sa.Column("first_used", sa.Float, nullable=False),
+    sa.Column("last_used", sa.Float, nullable=False),
+    sa.Column("source", sa.Text, nullable=False),
 )
 
 
@@ -68,15 +80,69 @@ class Store:
         except sa.exc.DBAPIError:
             # Another copy starting at the same moment may have created a table first.
             metadata.create_all(self.engine)
+        self._add_missing_columns()
+
+    def _add_missing_columns(self) -> None:
+        """Bring a log made by an older version up to date. New columns are always nullable."""
+        have = {c["name"] for c in sa.inspect(self.engine).get_columns("requests")}
+        for column in requests.columns:
+            if column.name in have:
+                continue
+            kind = column.type.compile(self.engine.dialect)
+            try:
+                with self.engine.begin() as db:
+                    db.execute(sa.text(f"ALTER TABLE requests ADD COLUMN {column.name} {kind}"))
+                    for index in requests.indexes:
+                        if column.name in index.columns:
+                            index.create(db)
+            except sa.exc.DBAPIError:
+                # Fine if another copy, starting at the same moment, added it first.
+                now = {c["name"] for c in sa.inspect(self.engine).get_columns("requests")}
+                if column.name not in now:
+                    raise
 
     def log(self, row: dict[str, Any]) -> None:
         with self.engine.begin() as db:
             db.execute(requests.insert().values(**row))
 
-    def spent(self, day: str) -> float:
+    def spent(self, day: str, user_key: str | None = None) -> float:
+        """Everyone's spend that day, or one user's."""
         query = sa.select(sa.func.coalesce(sa.func.sum(requests.c.cost_usd), 0.0))
+        query = query.where(requests.c.day == day)
+        if user_key is not None:
+            query = query.where(requests.c.user_key == user_key)
         with self.engine.connect() as db:
-            return float(db.execute(query.where(requests.c.day == day)).scalar_one())
+            return float(db.execute(query).scalar_one())
+
+    def save_catalog(self, version: str, source: str) -> None:
+        """Keep the file behind a version, so it can be brought back."""
+        now = time.time()
+        c = catalogs.c
+        with self.engine.begin() as db:
+            if db.execute(
+                catalogs.update().where(c.version == version).values(last_used=now)
+            ).rowcount:
+                return
+            try:
+                with db.begin_nested():
+                    db.execute(
+                        catalogs.insert().values(
+                            version=version, first_used=now, last_used=now, source=source
+                        )
+                    )
+            except sa.exc.IntegrityError:
+                pass  # Another copy saved it first.
+
+    def catalog_history(self) -> list[tuple[str, float]]:
+        query = sa.select(catalogs.c.version, catalogs.c.last_used)
+        with self.engine.connect() as db:
+            rows = db.execute(query.order_by(catalogs.c.last_used.desc())).all()
+        return [(version, used) for version, used in rows]
+
+    def catalog_source(self, version: str) -> str | None:
+        query = sa.select(catalogs.c.source).where(catalogs.c.version == version)
+        with self.engine.connect() as db:
+            return db.execute(query).scalar_one_or_none()
 
     def pin(self, key: str, model: str) -> None:
         now = time.time()

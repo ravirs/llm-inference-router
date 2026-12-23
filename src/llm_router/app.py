@@ -1,5 +1,7 @@
 """The HTTP service."""
 
+import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
@@ -12,9 +14,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from llm_router import __version__
-from llm_router.config import load_catalog
+from llm_router.config import catalog_path
 from llm_router.engine import Engine, Trace
 from llm_router.providers import LiteLLMProvider, SimulatedProvider, configured_providers
+from llm_router.reload import LiveEngine
 from llm_router.schemas import ChatRequest, RequestError
 from llm_router.store import Store
 
@@ -35,9 +38,24 @@ def headers_for(trace: dict[str, Any], *, final: bool) -> dict[str, str]:
     return headers
 
 
-def create_app(engine: Engine, api_keys: tuple[str, ...]) -> FastAPI:
+def create_app(
+    source: Engine | LiveEngine, api_keys: tuple[str, ...], reload_seconds: float = 15
+) -> FastAPI:
     """`api_keys` may be empty, which lets anyone who can reach the service use it."""
-    app = FastAPI(title="LLM Inference Router", version=__version__)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if not isinstance(source, LiveEngine):
+            yield
+            return
+        watcher = asyncio.create_task(source.watch(reload_seconds))
+        yield
+        watcher.cancel()
+
+    def current() -> Engine:
+        return source.engine if isinstance(source, LiveEngine) else source
+
+    app = FastAPI(title="LLM Inference Router", version=__version__, lifespan=lifespan)
 
     async def caller(authorization: Annotated[str, Header()] = "") -> str:
         if not api_keys:
@@ -63,12 +81,17 @@ def create_app(engine: Engine, api_keys: tuple[str, ...]) -> FastAPI:
         return JSONResponse(error_body("invalid_request", message), 400)
 
     @app.get("/healthz")
-    async def health() -> dict[str, str]:
-        return {"status": "ok", "catalog": engine.catalog.version}
+    async def health() -> dict[str, Any]:
+        refused = isinstance(source, LiveEngine) and source.error is not None
+        return {
+            "status": "ok",
+            "catalog": current().catalog.version,
+            "catalog_edit_refused": refused,  # The log says why; it may name private models.
+        }
 
     @app.get("/v1/models")
     async def models(_: Caller) -> dict[str, Any]:
-        names = ["auto", *engine.models]
+        names = ["auto", *current().models]
         return {
             "object": "list",
             "data": [{"id": n, "object": "model", "owned_by": "router"} for n in names],
@@ -76,14 +99,14 @@ def create_app(engine: Engine, api_keys: tuple[str, ...]) -> FastAPI:
 
     @app.get("/v1/router/stats")
     def stats(_: Caller, days: Annotated[int, Query(ge=1, le=365)] = 7) -> dict[str, Any]:
-        return engine.store.stats(days)
+        return current().store.stats(days)
 
     @app.post("/v1/chat/completions")
     async def chat(request: ChatRequest, who: Caller) -> Any:
         if not request.stream:
-            answer = await engine.complete(request, who)
+            answer = await current().complete(request, who)
             return JSONResponse(answer, headers=headers_for(answer["router"], final=True))
-        trace, chunks = await engine.stream(request, who)
+        trace, chunks = await current().stream(request, who)
         return StreamingResponse(
             server_sent_events(chunks),
             media_type="text/event-stream",
@@ -116,10 +139,10 @@ def app_from_environment() -> FastAPI:
     simulated = os.environ.get("ROUTER_SIMULATE") == "1"
     down = {p for p in os.environ.get("ROUTER_SIMULATE_DOWN", "").split(",") if p}
     delay = float(os.environ.get("ROUTER_SIMULATE_DELAY", "0"))
-    engine = Engine(
-        load_catalog(),
+    live = LiveEngine(
+        catalog_path(),
         SimulatedProvider(down, delay) if simulated else LiteLLMProvider(),
         Store(os.environ.get("DATABASE_URL", "sqlite:///router.db")),
-        available_providers=None if simulated else configured_providers(),
+        None if simulated else configured_providers(),
     )
-    return create_app(engine, keys)
+    return create_app(live, keys, float(os.environ.get("ROUTER_RELOAD_SECONDS", "15")))

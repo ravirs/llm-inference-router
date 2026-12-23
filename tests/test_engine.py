@@ -191,7 +191,7 @@ async def test_reservations_are_released(engine, provider):
     for _ in range(3):
         with pytest.raises(RequestError):
             await engine.complete(ask())
-    assert engine.budget._reserved == pytest.approx(0)
+    assert engine.budget.total.reserved == pytest.approx(0)
 
 
 async def test_concurrent_requests_cannot_all_pass_the_budget(provider, store):
@@ -284,8 +284,8 @@ async def test_stream_ends_with_cost(engine, store):
     assert trace.model == HAIKU
     assert chunks[-1]["router"]["cost_usd"] == pytest.approx(0.00035)
     assert rows(store)[0]["status"] == "ok"
-    assert engine.budget._reserved == pytest.approx(0)
-    assert engine.budget._spent == pytest.approx(0.00035)
+    assert engine.budget.total.reserved == pytest.approx(0)
+    assert engine.budget.total.spent == pytest.approx(0.00035)
 
 
 async def test_stream_fails_over_before_the_first_word(engine, provider):
@@ -313,8 +313,8 @@ async def test_caller_hanging_up_is_still_logged(engine, provider, store):
 async def test_stream_that_is_never_read_does_not_hold_budget(engine):
     _, chunks = await engine.stream(ask(stream=True))
     await chunks.aclose()
-    assert engine.budget._reserved == pytest.approx(0)
-    assert engine.budget._spent > 0
+    assert engine.budget.total.reserved == pytest.approx(0)
+    assert engine.budget.total.spent > 0
 
 
 # Cascade
