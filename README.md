@@ -5,7 +5,8 @@ A service that sends each LLM request to the cheapest model likely to answer it 
 - **Routes** between six Claude and GPT models by task type, cost and what each model supports.
 - **Checks** cheap answers and pays for a strong model only when the check fails.
 - **Recovers** from outages by moving to a similar model at the other provider.
-- **Keeps to a daily budget** and logs the cost and reason for every request.
+- **Follows your policy table**: a model for each kind of task and user plan, changed without a restart.
+- **Keeps to daily budgets**, overall and per user, and logs the cost and reason for every request.
 - **Ships with its own evaluation**, which decides which routing policies earn a place.
 
 **[See the demo page](https://ravirs.github.io/llm-inference-router/)** (recorded runs with simulated models).
@@ -61,12 +62,41 @@ Put these in the request's `router` object. All are optional.
 
 | Option | What it does |
 | --- | --- |
+| `task` | What the request is, such as `code_review`. Uses the policy table below |
+| `plan` | The user's plan, such as `free` or `paid`. Sets the model and the daily budget |
 | `policy` | `fixed` (default), `cascade` or `learned` |
 | `check` | How a cascade judges an answer: `json_schema`, `rule`, `agreement` or `verifier` |
 | `max_cost_usd` | Leaves out models that cannot give a useful answer within this cost, and limits the output length |
 | `models` | Only these models may be used |
 | `conversation_id` | Keeps a conversation on one model; without it, the opening messages identify the conversation |
 | `allow_fallback` | Whether another model may answer in an outage. Off when you name a model, on otherwise |
+
+### Policy table
+
+When a request names a `task` or `plan`, the `routing.tasks` table in the catalogue decides:
+
+| Task | Free plan | Paid plan | Backup |
+| --- | --- | --- | --- |
+| `concept` | Claude Haiku 5.5 | Claude Haiku 5.5 | GPT-6 Luna |
+| `code_review` | Claude Haiku 5.5 | Claude Sonnet 5.6 | GPT-6.2 Sol |
+| `system_design` | Claude Sonnet 5.6 | Claude Opus 5.6 | GPT-6.3 Astra |
+| `unknown` | Claude Haiku 5.5 | Claude Sonnet 5.6 | GPT-6.2 Sol |
+
+This is a starting proposal for an interview practice app, not a tested result. See [`examples/interview_app.py`](examples/interview_app.py) for a client that uses it.
+
+Put your own user's ID in the standard `user` field to give each user a daily budget, set by plan under `plans`. **A request with `user` but no `plan` counts as the free plan, $0.05 a day.** Over budget, a user gets the cheapest model, then a 429 error at 120%. The router trusts `plan` and `user`, so call it from your server, never from a browser.
+
+### Changing the policy
+
+Edit `config/catalog.yaml`. A running service picks it up within 15 seconds; requests already running finish on the old policy. If the edit is invalid, the old policy stays, the log says why, and `/healthz` shows `catalog_edit_refused`. Every reply and log entry carries the policy version.
+
+```sh
+uv run llm-router policy check config/catalog.yaml
+uv run llm-router policy history
+uv run llm-router policy rollback "2026-12-22+23a33ee9"
+# With Docker, whose copy of the file is read-only:
+docker compose exec router /app/.venv/bin/llm-router policy show VERSION > old.yaml && mv old.yaml config/catalog.yaml
+```
 
 Models, prices, the task map and limits are in [`config/catalog.yaml`](config/catalog.yaml). `GET /v1/router/stats` reports spend and savings.
 
@@ -98,6 +128,20 @@ To repeat the evaluation, download and unpack the LLMRouterBench release, then:
 uv run llm-router prepare-data path/to/bench-release
 uv run llm-router evaluate
 ```
+
+## Is routing worth it for interview practice?
+
+Not known yet: this evaluation has not been run on real models. It answers the question to settle first, which is whether one small model could do everything.
+
+[`evals/interview`](evals/interview) holds 150 prompts: 50 concept questions, 50 solutions to review and 50 flawed system designs. Each lists the points a good answer must make. The code to review is run by the test suite, which proves that every planted bug is real and that the 12 correct solutions are correct.
+
+```sh
+uv run llm-router interview run --dry-run                # Estimate the cost only.
+uv run llm-router interview run --per-task 5             # A small trial.
+uv run llm-router interview run --max-cost 25            # All of it; continues where it stopped.
+```
+
+All six models cost roughly $18 by a rough estimate; the three Claude models about $8. The report goes to `results/interview-evaluation.md`. It compares every model per task, names the best single model, and says whether the policy table is at least 30% cheaper without losing more than 2 points. Read `artifacts/interview-spot-checks.md` too, to see whether you agree with the judge model.
 
 ## Speed
 

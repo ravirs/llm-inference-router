@@ -1,0 +1,726 @@
+# Solutions to review. `check` runs the code and `right` is what it should give, so the test suite
+# proves that each planted bug is real and that the entries marked `correct` have none.
+- id: two-sum-order
+  task: 'Two Sum: return the indices of two different numbers that add up to target.'
+  code: |
+    def two_sum(nums, target):
+        seen = {}
+        for i, n in enumerate(nums):
+            seen[n] = i
+            if target - n in seen:
+                return [seen[target - n], i]
+  check: two_sum([3, 2, 4], 6)
+  right: '[1, 2]'
+  must:
+  - It stores the number before looking for its partner, so it can pair an element with itself
+  - 'Gives a working fix, such as: Check for the partner before storing the number'
+- id: two-sum-ok
+  task: 'Two Sum: return the indices of two different numbers that add up to target.'
+  code: |
+    def two_sum(nums, target):
+        seen = {}
+        for i, n in enumerate(nums):
+            if target - n in seen:
+                return [seen[target - n], i]
+            seen[n] = i
+  check: two_sum([3, 3], 6)
+  right: '[0, 1]'
+  must:
+  - Concludes that the code is correct, without claiming a bug that is not there
+  correct: true
+- id: two-sum-index
+  task: 'Two Sum: return the indices of two different numbers that add up to target. Numbers may repeat.'
+  code: |
+    def two_sum(nums, target):
+        for i, n in enumerate(nums):
+            if target - n in nums[i + 1:]:
+                return [i, nums.index(target - n)]
+  check: two_sum([3, 3], 6)
+  right: '[0, 1]'
+  must:
+  - nums.index searches from the start, so with equal numbers it returns the same index twice
+  - 'Gives a working fix, such as: Search from i + 1, or use a dictionary'
+- id: binary-search-loop
+  task: Return the index of target in a sorted list, or -1.
+  code: |
+    def search(nums, target):
+        lo, hi = 0, len(nums) - 1
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if nums[mid] == target:
+                return mid
+            if nums[mid] < target:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return -1
+  check: search([5], 5)
+  right: '0'
+  must:
+  - The loop stops while one element is still unchecked
+  - 'Gives a working fix, such as: Use lo <= hi'
+- id: binary-search-ok
+  task: Return the index of target in a sorted list, or -1.
+  code: |
+    def search(nums, target):
+        lo, hi = 0, len(nums)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if nums[mid] < target:
+                lo = mid + 1
+            else:
+                hi = mid
+        return lo if lo < len(nums) and nums[lo] == target else -1
+  check: '[search([1, 3, 5], n) for n in (1, 5, 6, 0)]'
+  right: '[0, 2, -1, -1]'
+  must:
+  - Concludes that the code is correct, without claiming a bug that is not there
+  correct: true
+- id: valid-brackets
+  task: Return whether every bracket in a string of ()[]{} is closed in the right order.
+  code: |
+    def valid(s):
+        pairs = {")": "(", "]": "[", "}": "{"}
+        stack = []
+        for c in s:
+            if c in pairs:
+                if not stack or stack.pop() != pairs[c]:
+                    return False
+            else:
+                stack.append(c)
+        return True
+  check: valid("(")
+  right: 'False'
+  must:
+  - Brackets left open at the end are accepted
+  - 'Gives a working fix, such as: Return whether the stack is empty'
+- id: valid-brackets-count
+  task: Return whether every bracket in a string of ()[]{} is closed in the right order.
+  code: |
+    def valid(s):
+        return all(s.count(a) == s.count(b) for a, b in ("()", "[]", "{}"))
+  check: valid(")(")
+  right: 'False'
+  must:
+  - Counting ignores order and nesting, so ")(" and "([)]" pass
+  - 'Gives a working fix, such as: Use a stack'
+- id: max-subarray-neg
+  task: Return the largest sum of any non-empty contiguous subarray.
+  code: |
+    def max_subarray(nums):
+        best = current = 0
+        for n in nums:
+            current = max(0, current + n)
+            best = max(best, current)
+        return best
+  check: max_subarray([-3, -1])
+  right: '-1'
+  must:
+  - When all numbers are negative it returns 0, the sum of an empty subarray
+  - 'Gives a working fix, such as: Start from the first element and use max(n, current + n)'
+- id: max-subarray-ok
+  task: Return the largest sum of any non-empty contiguous subarray.
+  code: |
+    def max_subarray(nums):
+        best = current = nums[0]
+        for n in nums[1:]:
+            current = max(n, current + n)
+            best = max(best, current)
+        return best
+  check: '[max_subarray([-3, -1]), max_subarray([2, -1, 3])]'
+  right: '[-1, 4]'
+  must:
+  - Concludes that the code is correct, without claiming a bug that is not there
+  correct: true
+- id: merge-intervals
+  task: Merge overlapping intervals.
+  code: |
+    def merge(intervals):
+        intervals.sort()
+        out = [intervals[0]]
+        for start, end in intervals[1:]:
+            if start <= out[-1][1]:
+                out[-1][1] = end
+            else:
+                out.append([start, end])
+        return out
+  check: merge([[1, 10], [2, 3]])
+  right: '[[1, 10]]'
+  must:
+  - An interval inside the previous one shrinks the merged end
+  - 'Gives a working fix, such as: Use max(out[-1][1], end)'
+- id: merge-intervals-sort
+  task: Merge overlapping intervals, given in any order.
+  code: |
+    def merge(intervals):
+        out = []
+        for start, end in intervals:
+            if out and start <= out[-1][1]:
+                out[-1][1] = max(out[-1][1], end)
+            else:
+                out.append([start, end])
+        return out
+  check: merge([[5, 6], [1, 2]])
+  right: '[[1, 2], [5, 6]]'
+  must:
+  - The intervals are never sorted, so unordered input is merged wrongly
+  - 'Gives a working fix, such as: Sort by start first'
+- id: longest-unique
+  task: Return the length of the longest substring without repeating characters.
+  code: |
+    def longest(s):
+        last, start, best = {}, 0, 0
+        for i, c in enumerate(s):
+            if c in last:
+                start = last[c] + 1
+            last[c] = i
+            best = max(best, i - start + 1)
+        return best
+  check: longest("abba")
+  right: '2'
+  must:
+  - The window start can move backwards when a character was last seen before the window
+  - 'Gives a working fix, such as: Use max(start, last[c] + 1)'
+- id: longest-unique-ok
+  task: Return the length of the longest substring without repeating characters.
+  code: |
+    def longest(s):
+        last, start, best = {}, 0, 0
+        for i, c in enumerate(s):
+            if last.get(c, -1) >= start:
+                start = last[c] + 1
+            last[c] = i
+            best = max(best, i - start + 1)
+        return best
+  check: '[longest(s) for s in ("abba", "", "pwwkew")]'
+  right: '[2, 0, 3]'
+  must:
+  - Concludes that the code is correct, without claiming a bug that is not there
+  correct: true
+- id: climb-stairs
+  task: Count the ways to climb n stairs taking 1 or 2 at a time.
+  code: |
+    def climb(n):
+        a, b = 1, 1
+        for _ in range(n):
+            a, b = b, a + b
+        return b
+  check: climb(2)
+  right: '2'
+  must:
+  - It runs one step too many and returns the answer for n + 1
+  - 'Gives a working fix, such as: Return a, or loop n - 1 times'
+- id: coin-change-greedy
+  task: Return the fewest coins that make an amount, or -1.
+  code: |
+    def coins_needed(coins, amount):
+        count = 0
+        for c in sorted(coins, reverse=True):
+            count += amount // c
+            amount %= c
+        return count if amount == 0 else -1
+  check: coins_needed([1, 3, 4], 6)
+  right: '2'
+  must:
+  - Taking the largest coin first is not always optimal, and can miss a solution
+  - 'Gives a working fix, such as: Use dynamic programming'
+- id: coin-change-ok
+  task: Return the fewest coins that make an amount, or -1.
+  code: |
+    def coins_needed(coins, amount):
+        best = [0] + [amount + 1] * amount
+        for total in range(1, amount + 1):
+            for c in coins:
+                if c <= total:
+                    best[total] = min(best[total], best[total - c] + 1)
+        return best[amount] if best[amount] <= amount else -1
+  check: '[coins_needed([1, 3, 4], 6), coins_needed([2], 3), coins_needed([2], 0)]'
+  right: '[2, -1, 0]'
+  must:
+  - Concludes that the code is correct, without claiming a bug that is not there
+  correct: true
+- id: grid-alias
+  task: Return a rows x cols grid of zeros with grid[0][0] set to 1.
+  code: |
+    def make_grid(rows, cols):
+        grid = [[0] * cols] * rows
+        grid[0][0] = 1
+        return grid
+  check: make_grid(2, 2)
+  right: '[[1, 0], [0, 0]]'
+  must:
+  - Every row is the same list, so setting one cell changes all rows
+  - 'Gives a working fix, such as: Build each row separately, with a list comprehension'
+- id: remove-while-iterating
+  task: Remove every even number from the list in place and return it.
+  code: |
+    def drop_even(nums):
+        for n in nums:
+            if n % 2 == 0:
+                nums.remove(n)
+        return nums
+  check: drop_even([2, 4, 6, 1])
+  right: '[1]'
+  must:
+  - Removing from the list while looping over it skips elements
+  - 'Gives a working fix, such as: Loop over a copy or build a filtered list'
+- id: mutable-default
+  task: Return items grouped by first letter, as a new dictionary for each call.
+  code: |
+    def group(words, out={}):
+        for w in words:
+            out.setdefault(w[0], []).append(w)
+        return out
+  check: (group(["ab"]), group(["cd"]))[1]
+  right: '{"c": ["cd"]}'
+  must:
+  - The default dictionary is shared between calls, so earlier results leak into later ones
+  - 'Gives a working fix, such as: Default to None and create the dictionary inside'
+- id: late-closure
+  task: Return three functions that multiply by 0, 1 and 2.
+  code: |
+    def multipliers():
+        return [lambda x: x * i for i in range(3)]
+  check: '[f(1) for f in multipliers()]'
+  right: '[0, 1, 2]'
+  must:
+  - Each lambda looks up i when called, so all of them multiply by 2
+  - 'Gives a working fix, such as: Bind the value, for example with lambda x, i=i'
+- id: reverse-list
+  task: Reverse a linked list given as nested pairs (value, next) with None at the end, using Node objects.
+  code: |
+    class Node:
+        def __init__(self, value, next=None):
+            self.value, self.next = value, next
+
+    def reverse(head):
+        previous = None
+        while head.next:
+            following = head.next
+            head.next = previous
+            previous, head = head, following
+        return previous
+
+    def values(node):
+        out = []
+        while node:
+            out.append(node.value)
+            node = node.next
+        return out
+  check: values(reverse(Node(1, Node(2, Node(3)))))
+  right: '[3, 2, 1]'
+  must:
+  - The loop stops before linking the last node, so the last value is lost (and an empty list crashes)
+  - 'Gives a working fix, such as: Loop while head, not while head.next'
+- id: cycle-ok
+  task: Return whether a linked list has a cycle.
+  code: |
+    class Node:
+        def __init__(self, value, next=None):
+            self.value, self.next = value, next
+
+    def has_cycle(head):
+        slow = fast = head
+        while fast and fast.next:
+            slow, fast = slow.next, fast.next.next
+            if slow is fast:
+                return True
+        return False
+  check: '[has_cycle(None), has_cycle(Node(1, Node(2)))]'
+  right: '[False, False]'
+  must:
+  - Concludes that the code is correct, without claiming a bug that is not there
+  correct: true
+- id: tree-depth-min
+  task: Return the number of nodes on the shortest path from the root to a leaf. A node is (value, left, right) or None.
+  code: |
+    def min_depth(node):
+        if node is None:
+            return 0
+        return 1 + min(min_depth(node[1]), min_depth(node[2]))
+  check: min_depth((1, None, (2, None, None)))
+  right: '2'
+  must:
+  - A node with one child is treated as a leaf, because the missing side counts as depth 0
+  - 'Gives a working fix, such as: When one child is missing, use the depth of the other'
+- id: bst-valid
+  task: Return whether a binary tree is a valid search tree. A node is (value, left, right) or None.
+  code: |
+    def is_bst(node):
+        if node is None:
+            return True
+        value, left, right = node
+        if left and left[0] >= value or right and right[0] <= value:
+            return False
+        return is_bst(left) and is_bst(right)
+  check: is_bst((5, (1, None, None), (7, (3, None, None), None)))
+  right: 'False'
+  must:
+  - It compares only with direct children, so a deeper node can break the order
+  - 'Gives a working fix, such as: Pass lower and upper bounds down'
+- id: bst-valid-ok
+  task: Return whether a binary tree is a valid search tree. A node is (value, left, right) or None.
+  code: |
+    def is_bst(node, low=float("-inf"), high=float("inf")):
+        if node is None:
+            return True
+        value, left, right = node
+        return low < value < high and is_bst(left, low, value) and is_bst(right, value, high)
+  check: is_bst((5, (1, None, None), (7, (3, None, None), None)))
+  right: 'False'
+  must:
+  - Concludes that the code is correct, without claiming a bug that is not there
+  correct: true
+- id: bfs-visited
+  task: Return the fewest steps from start to goal in a graph given as a dictionary, or -1.
+  code: |
+    from collections import deque
+
+    def steps(graph, start, goal):
+        queue, seen = deque([(start, 0)]), {start}
+        while queue:
+            node, distance = queue.pop()
+            if node == goal:
+                return distance
+            for other in graph.get(node, []):
+                if other not in seen:
+                    seen.add(other)
+                    queue.append((other, distance + 1))
+        return -1
+  check: 'steps({"a": ["c", "b"], "b": ["d"], "c": ["g"], "d": ["h"], "h": ["g"]}, "a", "g")'
+  right: '2'
+  must:
+  - pop() takes the newest entry, so this is depth-first and may not find the shortest path
+  - 'Gives a working fix, such as: Use popleft()'
+- id: dijkstra-ok
+  task: Return the cheapest cost from start to every reachable node. Costs are never negative.
+  code: |
+    import heapq
+
+    def cheapest(graph, start):
+        best, heap = {}, [(0, start)]
+        while heap:
+            cost, node = heapq.heappop(heap)
+            if node in best:
+                continue
+            best[node] = cost
+            for other, extra in graph.get(node, []):
+                if other not in best:
+                    heapq.heappush(heap, (cost + extra, other))
+        return best
+  check: 'cheapest({"a": [("b", 5), ("c", 1)], "c": [("b", 1)]}, "a")'
+  right: '{"a": 0, "c": 1, "b": 2}'
+  must:
+  - Concludes that the code is correct, without claiming a bug that is not there
+  correct: true
+- id: islands-diagonal
+  task: Count islands in a grid of 0 and 1. Cells join up, down, left and right only.
+  code: |
+    def islands(grid):
+        seen, count = set(), 0
+
+        def visit(r, c):
+            if (r, c) in seen or not (0 <= r < len(grid) and 0 <= c < len(grid[0])) or not grid[r][c]:
+                return
+            seen.add((r, c))
+            for dr in (-1, 0, 1):
+                for dc in (-1, 0, 1):
+                    visit(r + dr, c + dc)
+
+        for r in range(len(grid)):
+            for c in range(len(grid[0])):
+                if grid[r][c] and (r, c) not in seen:
+                    count += 1
+                    visit(r, c)
+        return count
+  check: islands([[1, 0], [0, 1]])
+  right: '2'
+  must:
+  - It also joins diagonal neighbours, which the task excludes
+  - 'Gives a working fix, such as: Visit only the four direct neighbours'
+- id: rotate-k
+  task: Rotate a list right by k steps and return it.
+  code: |
+    def rotate(nums, k):
+        return nums[-k:] + nums[:-k]
+  check: rotate([1, 2, 3], 4)
+  right: '[3, 1, 2]'
+  must:
+  - k larger than the length is not reduced, so the result is wrong
+  - 'Gives a working fix, such as: Use k % len(nums), guarding against an empty list'
+- id: rotate-ok
+  task: Rotate a list right by k steps and return it.
+  code: |
+    def rotate(nums, k):
+        if not nums:
+            return nums
+        k %= len(nums)
+        return nums[-k:] + nums[:-k]
+  check: '[rotate([1, 2, 3], 4), rotate([1, 2], 0), rotate([], 3)]'
+  right: '[[3, 1, 2], [1, 2], []]'
+  must:
+  - Concludes that the code is correct, without claiming a bug that is not there
+  correct: true
+- id: palindrome
+  task: Return whether a sentence is a palindrome, ignoring case and anything that is not a letter or digit.
+  code: |
+    def palindrome(s):
+        s = s.lower().replace(" ", "")
+        return s == s[::-1]
+  check: 'palindrome("A man, a plan, a canal: Panama")'
+  right: 'True'
+  must:
+  - Only spaces are removed, so punctuation breaks the comparison
+  - 'Gives a working fix, such as: Keep only characters where isalnum() is true'
+- id: anagram-set
+  task: Return whether two words are anagrams.
+  code: |
+    def anagram(a, b):
+        return len(a) == len(b) and set(a) == set(b)
+  check: anagram("aab", "abb")
+  right: 'False'
+  must:
+  - Sets ignore how often each letter appears
+  - 'Gives a working fix, such as: Compare Counter or sorted letters'
+- id: anagram-ok
+  task: Return whether two words are anagrams.
+  code: |
+    from collections import Counter
+
+    def anagram(a, b):
+        return Counter(a) == Counter(b)
+  check: '[anagram("aab", "abb"), anagram("tea", "eat")]'
+  right: '[False, True]'
+  must:
+  - Concludes that the code is correct, without claiming a bug that is not there
+  correct: true
+- id: fizzbuzz-order
+  task: 'FizzBuzz for one number: Fizz for 3, Buzz for 5, FizzBuzz for both, else the number as text.'
+  code: |
+    def fizzbuzz(n):
+        if n % 3 == 0:
+            return "Fizz"
+        if n % 5 == 0:
+            return "Buzz"
+        if n % 15 == 0:
+            return "FizzBuzz"
+        return str(n)
+  check: fizzbuzz(15)
+  right: '"FizzBuzz"'
+  must:
+  - The check for 15 comes last and is never reached
+  - 'Gives a working fix, such as: Check for both first'
+- id: average-empty
+  task: Return the average of a list, or 0 for an empty list.
+  code: |
+    def average(nums):
+        return sum(nums) // max(len(nums), 1)
+  check: average([1, 2])
+  right: '1.5'
+  must:
+  - Floor division drops the fraction
+  - 'Gives a working fix, such as: Use /'
+- id: second-largest
+  task: Return the second largest distinct number, or None.
+  code: |
+    def second(nums):
+        first = other = None
+        for n in nums:
+            if first is None or n > first:
+                first, other = n, first
+            elif other is None or n > other:
+                other = n
+        return other
+  check: second([5, 5, 3])
+  right: '3'
+  must:
+  - A repeat of the largest number is counted as the second largest
+  - 'Gives a working fix, such as: Skip numbers equal to the largest'
+- id: stock-profit
+  task: Return the best profit from one purchase and one later sale, or 0.
+  code: |
+    def profit(prices):
+        return max(0, max(prices) - min(prices))
+  check: profit([9, 1, 2])
+  right: '1'
+  must:
+  - The highest price may come before the lowest, so the sale would precede the purchase
+  - 'Gives a working fix, such as: Track the lowest price so far'
+- id: stock-ok
+  task: Return the best profit from one purchase and one later sale, or 0.
+  code: |
+    def profit(prices):
+        best, low = 0, float("inf")
+        for p in prices:
+            low = min(low, p)
+            best = max(best, p - low)
+        return best
+  check: '[profit([9, 1, 2]), profit([3, 2]), profit([])]'
+  right: '[1, 0, 0]'
+  must:
+  - Concludes that the code is correct, without claiming a bug that is not there
+  correct: true
+- id: product-except
+  task: Return a list where each item is the product of all other numbers.
+  code: |
+    def products(nums):
+        total = 1
+        for n in nums:
+            total *= n
+        return [total // n if n else 0 for n in nums]
+  check: products([0, 2, 3])
+  right: '[6, 0, 0]'
+  must:
+  - With one zero, the zero position should hold the product of the others, not 0
+  - 'Gives a working fix, such as: Use prefix and suffix products'
+- id: top-k
+  task: Return the k most common words, ties in alphabetical order.
+  code: |
+    from collections import Counter
+
+    def top(words, k):
+        counts = Counter(words)
+        return sorted(counts, key=lambda w: (counts[w], w), reverse=True)[:k]
+  check: top(["b", "a"], 1)
+  right: '["a"]'
+  must:
+  - reverse=True also reverses the alphabetical order of ties
+  - 'Gives a working fix, such as: Sort by (-count, word)'
+- id: lru
+  task: An LRU cache where reading a key counts as using it.
+  code: |
+    from collections import OrderedDict
+
+    class LRU:
+        def __init__(self, size):
+            self.size, self.data = size, OrderedDict()
+
+        def get(self, key):
+            return self.data.get(key)
+
+        def put(self, key, value):
+            self.data[key] = value
+            self.data.move_to_end(key)
+            if len(self.data) > self.size:
+                self.data.popitem(last=False)
+
+    def demo():
+        c = LRU(2)
+        c.put("a", 1)
+        c.put("b", 2)
+        c.get("a")
+        c.put("c", 3)
+        return c.get("a")
+  check: demo()
+  right: '1'
+  must:
+  - get does not mark the key as recently used, so it evicts by write order
+  - 'Gives a working fix, such as: Call move_to_end in get'
+- id: memo-args
+  task: Cache the results of a function of any positional arguments.
+  code: |
+    def memoise(f):
+        cache = {}
+
+        def wrapper(*args):
+            if args[0] not in cache:
+                cache[args[0]] = f(*args)
+            return cache[args[0]]
+
+        return wrapper
+
+    add = memoise(lambda a, b: a + b)
+  check: (add(1, 1), add(1, 2))[1]
+  right: '3'
+  must:
+  - Only the first argument is used as the key, so other arguments return a wrong result
+  - 'Gives a working fix, such as: Use the whole args tuple as the key'
+- id: falsy-zero
+  task: Return the price after an optional discount percentage, using 10% when none is given.
+  code: |
+    def price(amount, discount=None):
+        discount = discount or 10
+        return amount * (100 - discount) / 100
+  check: price(100, 0)
+  right: '100.0'
+  must:
+  - A discount of 0 is falsy, so it is replaced by 10
+  - 'Gives a working fix, such as: Test discount is None'
+- id: sum-float
+  task: Return whether a list of prices adds up exactly to the total.
+  code: |
+    def adds_up(prices, total):
+        return sum(prices) == total
+  check: adds_up([1.1, 2.2], 3.3)
+  right: 'True'
+  must:
+  - Binary floating point cannot represent these prices exactly, so equality fails
+  - 'Gives a working fix, such as: Use Decimal, integer cents or a tolerance'
+- id: missing-return
+  task: Return n factorial using recursion.
+  code: |
+    def factorial(n):
+        if n == 1:
+            return 1
+        return n * factorial(n - 1)
+  check: factorial(0)
+  right: '1'
+  must:
+  - For n = 0 it never reaches the base case and recurses until it fails
+  - 'Gives a working fix, such as: Use n <= 1 as the base case, and reject negatives'
+- id: sort-strings
+  task: Return version strings such as "1.10" sorted from oldest to newest.
+  code: |
+    def sort_versions(versions):
+        return sorted(versions)
+  check: sort_versions(["1.10", "1.9"])
+  right: '["1.9", "1.10"]'
+  must:
+  - Text order puts 1.10 before 1.9
+  - 'Gives a working fix, such as: Sort by a tuple of integers'
+- id: flatten
+  task: Flatten a list nested to any depth.
+  code: |
+    def flatten(items):
+        out = []
+        for item in items:
+            if isinstance(item, list):
+                out.extend(item)
+            else:
+                out.append(item)
+        return out
+  check: flatten([1, [2, [3]]])
+  right: '[1, 2, 3]'
+  must:
+  - It flattens only one level
+  - 'Gives a working fix, such as: Extend with flatten(item)'
+- id: leap-year
+  task: Return whether a year is a leap year in the Gregorian calendar.
+  code: |
+    def leap(year):
+        return year % 4 == 0 and year % 100 != 0
+  check: leap(2000)
+  right: 'True'
+  must:
+  - Years divisible by 400 are leap years but are rejected
+  - 'Gives a working fix, such as: Add: or year % 400 == 0'
+- id: leap-ok
+  task: Return whether a year is a leap year in the Gregorian calendar.
+  code: |
+    def leap(year):
+        return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+  check: '[leap(y) for y in (2000, 1900, 2024, 2023)]'
+  right: '[True, False, True, False]'
+  must:
+  - Concludes that the code is correct, without claiming a bug that is not there
+  correct: true
+- id: chunk
+  task: Split a list into chunks of the given size, keeping a shorter last chunk.
+  code: |
+    def chunks(items, size):
+        return [items[i:i + size] for i in range(0, len(items) - size + 1, size)]
+  check: chunks([1, 2, 3], 2)
+  right: '[[1, 2], [3]]'
+  must:
+  - The range stops too early, so a shorter last chunk is dropped
+  - 'Gives a working fix, such as: Use range(0, len(items), size)'

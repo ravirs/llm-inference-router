@@ -53,6 +53,12 @@ models:
     price: {input: 8.00, output: 40.00, cache_read: 0.40, cache_write: 10.00}
     drop_params: [temperature, top_p]
 
+# What one user may spend in a day, by plan. Apps name the user in the request's `user` field.
+plans:
+  free: {user_daily_budget_usd: 0.05, on_budget: downgrade}
+  paid: {user_daily_budget_usd: 1.00, on_budget: downgrade}
+default_plan: free                      # For requests that name no plan.
+
 routing:
   default_policy: fixed
   shadow_policy: null                   # Set to "learned" to log its choices without using them.
@@ -64,6 +70,21 @@ routing:
     question: claude-haiku-5-5
     writing: claude-haiku-5-5
     chat: claude-sonnet-5-6
+  # Used when a request names a task or plan. A starting proposal for the interview practice app:
+  # check it with `llm-router interview run` before trusting it.
+  tasks:
+    concept:                            # Explain JavaScript closures
+      plans: {free: claude-haiku-5-5, paid: claude-haiku-5-5}
+      backup: gpt-6-luna
+    code_review:                        # Review a Two Sum solution
+      plans: {free: claude-haiku-5-5, paid: claude-sonnet-5-6}
+      backup: gpt-6.2-sol
+    system_design:                      # Critique a URL shortener design
+      plans: {free: claude-sonnet-5-6, paid: claude-opus-5-6}
+      backup: gpt-6.3-astra
+    unknown:                            # No task given, or one that is not listed here
+      plans: {free: claude-haiku-5-5, paid: claude-sonnet-5-6}
+      backup: gpt-6.2-sol
   cascade:
     # The agreement check compares the first two, then goes to the last.
     ladder: [claude-haiku-5-5, gpt-6-luna, claude-opus-5-6]
